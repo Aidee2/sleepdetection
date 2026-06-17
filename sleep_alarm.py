@@ -1,5 +1,7 @@
 import cv2
 import mediapipe as mp
+from mediapipe.tasks import python
+from mediapipe.tasks.python import vision
 import numpy as np
 import time
 import os
@@ -15,7 +17,7 @@ except ImportError:
 
 EAR_THRESHOLD = 0.22
 EYE_CLOSED_SECONDS = 2.5
-ALARM_SOUND_FILE = r"/Users/jayeshvishwakarma/Documents/Documents/Stuffs/sleeping detector/dragon-studio-censor-beep-3-372460.mp3"
+ALARM_SOUND_FILE = "dragon-studio-censor-beep-3-372460.mp3"
 
 LEFT_EYE_INDICES = [362, 385, 387, 263, 373, 380]
 RIGHT_EYE_INDICES = [33, 160, 158, 133, 153, 144]
@@ -109,17 +111,24 @@ def draw_face_box(frame, landmarks, color, w, h):
         cv2.line(frame, (cx, cy), (cx, cy + dy*corner), color, thick, cv2.LINE_AA)
 
 def main():
-    mp_face_mesh = mp.solutions.face_mesh
-    face_mesh = mp_face_mesh.FaceMesh(
-        max_num_faces=1,
-        refine_landmarks=True,
-        min_detection_confidence=0.6,
-        min_tracking_confidence=0.6,
-    )
-    cap = cv2.VideoCapture(1)
-    if not cap.isOpened():
-        print("[ERROR] Cannot open webcam.")
+    model_path = os.path.join(os.path.dirname(__file__), 'face_landmarker.task')
+    if not os.path.exists(model_path):
+        print(f"[ERROR] Model file 'face_landmarker.task' not found at: {model_path}")
         return
+    base_options = python.BaseOptions(model_asset_path=model_path)
+    options = vision.FaceLandmarkerOptions(
+        base_options=base_options,
+        running_mode=vision.RunningMode.VIDEO,
+        num_faces=1
+    )
+    landmarker = vision.FaceLandmarker.create_from_options(options)
+    cap = cv2.VideoCapture(0)
+    if not cap.isOpened():
+        print("[INFO] Webcam at index 0 failed to open. Trying index 1...")
+        cap = cv2.VideoCapture(1)
+        if not cap.isOpened():
+            print("[ERROR] Cannot open webcam.")
+            return
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
     eye_closed_start = None
@@ -131,6 +140,7 @@ def main():
     if PYGAME_AVAILABLE:
         print(f"  Looking for alarm sound: {ALARM_SOUND_FILE}")
     print("=" * 60)
+    last_timestamp_ms = 0
     while True:
         ret, frame = cap.read()
         if not ret:
@@ -138,13 +148,21 @@ def main():
         frame = cv2.flip(frame, 1)
         h, w = frame.shape[:2]
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        results = face_mesh.process(rgb)
+        
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+        timestamp_ms = int(time.time() * 1000)
+        if timestamp_ms <= last_timestamp_ms:
+            timestamp_ms = last_timestamp_ms + 1
+        last_timestamp_ms = timestamp_ms
+        
+        results = landmarker.detect_for_video(mp_image, timestamp_ms)
+        
         ear_avg = 1.0
         elapsed = 0.0
         face_detected = False
-        if results.multi_face_landmarks:
+        if results.face_landmarks:
             face_detected = True
-            lms = results.multi_face_landmarks[0].landmark
+            lms = results.face_landmarks[0]
             ear_l = eye_aspect_ratio(lms, LEFT_EYE_INDICES, w, h)
             ear_r = eye_aspect_ratio(lms, RIGHT_EYE_INDICES, w, h)
             ear_avg = (ear_l + ear_r) / 2.0
@@ -177,7 +195,7 @@ def main():
             break
     stop_alarm()
     cap.release()
-    face_mesh.close()
+    landmarker.close()
     cv2.destroyAllWindows()
 
 if __name__ == "__main__":
